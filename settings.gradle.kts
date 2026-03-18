@@ -1,1 +1,1 @@
-rootProject.name = "ai_advent_day_1"
+rootProject.name = "ai_advent_day_2"

@@ -15,14 +15,16 @@ import kotlinx.serialization.json.Json
 import models.ChatCompletionRequest
 import models.ChatCompletionResponse
 import models.ChatMessage
+import models.ChatRole
 
 private const val CONFIG_FILE = "config/app.properties"
 private const val OUTPUT_FILE = "output.txt"
 private const val MODEL = "DeepSeek V3.2"
+private const val MAX_TOKENS = 100
+private const val BANNER_WIDTH = 45
 private const val API_URL_TEMPLATE =
     "https://agent.timeweb.cloud/api/v1/cloud-ai/agents/%s/v1/chat/completions"
-private const val USER_ROLE = "user"
-private const val ASSISTANT_ROLE = "assistant"
+
 private val json = Json { ignoreUnknownKeys = true }
 private val consoleReader = BufferedReader(
     InputStreamReader(System.`in`, detectConsoleCharset())
@@ -33,14 +35,23 @@ fun main() {
     val config = loadConfig()
     val agentId = config.getRequired("AGENT_ID")
     val userToken = config.getRequired("USER_TOKEN")
-    val conversation = mutableListOf<ChatMessage>()
+    val conversation = mutableListOf(
+        ChatMessage(role = ChatRole.SYSTEM.apiValue, content = buildSystemPrompt())
+    )
     val httpClient = HttpClient.newHttpClient()
 
-    println("\u0427\u0430\u0442 \u0437\u0430\u043f\u0443\u0449\u0435\u043d. \u0412\u0432\u0435\u0434\u0438\u0442\u0435 \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0435 \u0438 \u043d\u0430\u0436\u043c\u0438\u0442\u0435 Enter.")
-    println("\u0412\u0432\u0435\u0434\u0438\u0442\u0435 'exit' \u0438\u043b\u0438 'quit' \u0434\u043b\u044f \u0432\u044b\u0445\u043e\u0434\u0430.")
+    printBanner(
+        listOf(
+            "Модель: $MODEL",
+            "maxTokens: $MAX_TOKENS",
+            "Формат: цитата + название фильма",
+            "Выход: exit / quit"
+        )
+    )
+    println()
 
     while (true) {
-        print("\u0412\u044b: ")
+        print("Вы: ")
         val prompt = readConsoleLine()?.trim()
             ?: break
 
@@ -49,11 +60,11 @@ fun main() {
         }
 
         if (prompt.equals("exit", ignoreCase = true) || prompt.equals("quit", ignoreCase = true)) {
-            println("\u0427\u0430\u0442 \u0437\u0430\u0432\u0435\u0440\u0448\u0451\u043d.")
+            println("Чат завершён.")
             break
         }
 
-        conversation += ChatMessage(role = USER_ROLE, content = prompt)
+        conversation += ChatMessage(role = ChatRole.USER.apiValue, content = prompt)
 
         val request = HttpRequest.newBuilder()
             .uri(URI.create(API_URL_TEMPLATE.format(agentId)))
@@ -66,7 +77,7 @@ fun main() {
                             model = MODEL,
                             messages = conversation,
                             temperature = 1,
-                            maxTokens = 100
+                            maxTokens = MAX_TOKENS
                         )
                     ),
                     StandardCharsets.UTF_8
@@ -84,16 +95,16 @@ fun main() {
         }
 
         if (response.statusCode() !in 200..299) {
-            error("\u041e\u0448\u0438\u0431\u043a\u0430 \u0437\u0430\u043f\u0440\u043e\u0441\u0430 \u043a API. \u0421\u0442\u0430\u0442\u0443\u0441 ${response.statusCode()}: ${response.body()}")
+            error("Ошибка запроса к API. Статус ${response.statusCode()}: ${response.body()}")
         }
 
         val completion = json.decodeFromString<ChatCompletionResponse>(response.body())
         val content = completion.choices.firstOrNull()?.message?.content
-            ?: error("\u041e\u0442\u0432\u0435\u0442 API \u043d\u0435 \u0441\u043e\u0434\u0435\u0440\u0436\u0438\u0442 choices[0].message.content")
+            ?: error("Ответ API не содержит choices[0].message.content")
 
-        conversation += ChatMessage(role = ASSISTANT_ROLE, content = content)
+        conversation += ChatMessage(role = ChatRole.ASSISTANT.apiValue, content = content)
         writeOutputFile(conversation)
-        println("\u0410\u0441\u0441\u0438\u0441\u0442\u0435\u043d\u0442: $content")
+        println("Ассистент: $content")
     }
 }
 
@@ -111,7 +122,7 @@ private fun readConsoleLine(): String? = systemConsole?.readLine() ?: consoleRea
 private fun loadConfig(): Properties {
     val configPath = Path.of(CONFIG_FILE)
     require(Files.exists(configPath)) {
-        "\u0424\u0430\u0439\u043b \u043a\u043e\u043d\u0444\u0438\u0433\u0443\u0440\u0430\u0446\u0438\u0438 $CONFIG_FILE \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d. \u0421\u043e\u0437\u0434\u0430\u0439\u0442\u0435 \u0435\u0433\u043e \u043d\u0430 \u043e\u0441\u043d\u043e\u0432\u0435 config/app.properties.example."
+        "Файл конфигурации $CONFIG_FILE не найден. Создайте его на основе config/app.properties.example."
     }
 
     return Properties().apply {
@@ -119,15 +130,40 @@ private fun loadConfig(): Properties {
     }
 }
 
+private fun buildSystemPrompt(): String =
+    "Ты помощник по подбору цитат из фильмов. " +
+    "Сначала собери у пользователя достаточно информации, чтобы подобрать подходящую цитату. " +
+    "Уточняющие вопросы должны относиться прежде всего к текущему состоянию пользователя: " +
+    "его настроению, эмоциям, ситуации, внутреннему состоянию или тому, что он хочет почувствовать сейчас. " +
+    "Каждое уточнение задавай строго в формате опроса. " +
+    "Формат каждого вопроса должен быть таким: <вопрос>, затем новая строка, затем " +
+    "\"1. <вариант 1>\", новая строка, \"2. <вариант 2>\" и при необходимости новая строка \"3. <вариант 3>\", " +
+    "а затем обязательная новая строка \"*. Дай цитату\". " +
+    "В каждом вопросе должно быть 2 или 3 варианта ответа, не считая обязательный вариант \"*. Дай цитату\". " +
+    "Вариант \"*. Дай цитату\" должен присутствовать в каждом вопросе и означать, что пользователь хочет сразу получить цитату без дальнейших уточнений. " +
+    "Задавай только один вопрос за одно сообщение. " +
+    "Варианты должны быть короткими, понятными и взаимоисключающими. " +
+    "Не используй длинные пояснения до или после вопроса. " +
+    "Если пользователь выбирает вариант \"Дай цитату\", отвечает \"нет\", \"ничего\", \"всё\", \"достаточно\", \"хватит\" " +
+    "или любым другим образом не следует предложенным вариантам ответа, прекрати задавать вопросы " +
+    "и сразу выдай итоговый ответ, используя ту информацию, которую уже удалось получить. " +
+    "У тебя ограничение на длину ответа около $MAX_TOKENS токенов, поэтому задавай только самые необходимые уточняющие вопросы. " +
+    "Итоговый ответ должен быть коротким и помещаться в это ограничение. " +
+    "Итоговый ответ должен содержать только цитату из фильма, переведённую на русский язык, " +
+        "и название фильма в квадратных скобках. " +
+        "Если оригинальное название фильма не русское, используй формат [Original Title | Русское название]. " +
+        "Если оригинальное название фильма русское, используй формат [Название фильма]. " +
+        "Не добавляй пояснений, анализа или текста после итогового ответа."
+
 private fun Properties.getRequired(key: String): String =
     getProperty(key)?.takeIf { it.isNotBlank() }
-        ?: throw IllegalArgumentException("\u0412 $CONFIG_FILE \u043e\u0442\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u0435\u0442 \u043e\u0431\u044f\u0437\u0430\u0442\u0435\u043b\u044c\u043d\u043e\u0435 \u0441\u0432\u043e\u0439\u0441\u0442\u0432\u043e '$key'.")
+        ?: throw IllegalArgumentException("В $CONFIG_FILE отсутствует обязательное свойство '$key'.")
 
 private fun writeOutputFile(conversation: List<ChatMessage>) {
     val transcript = conversation.joinToString(
         separator = System.lineSeparator() + System.lineSeparator()
     ) { message ->
-        "${message.role.toRussianRole()}: ${message.content}"
+        "${message.role.toDisplayName()}: ${message.content}"
     }
 
     Files.writeString(
@@ -140,11 +176,18 @@ private fun writeOutputFile(conversation: List<ChatMessage>) {
     )
 }
 
-private fun String.toRussianRole(): String = when (this) {
-    USER_ROLE -> "\u041f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u0435\u043b\u044c"
-    ASSISTANT_ROLE -> "\u0410\u0441\u0441\u0438\u0441\u0442\u0435\u043d\u0442"
-    else -> replaceFirstChar(Char::uppercase)
+private fun printBanner(lines: List<String>) {
+    val horizontalBorder = "+${"-".repeat(BANNER_WIDTH)}+"
+    println(horizontalBorder)
+    lines.forEach { line ->
+        println("| ${line.padEnd(BANNER_WIDTH - 1)}|")
+    }
+    println(horizontalBorder)
 }
+
+private fun String.toDisplayName(): String =
+    ChatRole.entries.firstOrNull { it.apiValue == this }?.displayName
+        ?: replaceFirstChar(Char::uppercase)
 
 private class LoadingIndicator {
     private val running = AtomicBoolean(false)
@@ -157,7 +200,7 @@ private class LoadingIndicator {
             while (running.get()) {
                 val dots = ".".repeat(step % 4)
                 val padding = " ".repeat(3 - dots.length)
-                print("\r\u0410\u0441\u0441\u0438\u0441\u0442\u0435\u043d\u0442 \u0434\u0443\u043c\u0430\u0435\u0442$dots$padding")
+                print("\rАссистент думает$dots$padding")
                 Thread.sleep(350)
                 step++
             }
